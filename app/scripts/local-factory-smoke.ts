@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { detectLocalFormat, localTrendIdeas, manufactureLocally, suggestNiches } from "../src/lib/localFactory";
 import { resolveLlmProvider } from "../src/lib/llmProvider";
+import { renderProductHtml } from "../src/lib/productPage";
+import { acceptAiInsights, insightsFromGoogleTopics, parseGoogleTrendsRss, trendForNiche } from "../src/lib/trends";
 import { usabilityIssues } from "../src/lib/usability";
 import { ETSY_PROMPT_PACK_NOTICE, type ProductDocument, type ProductType } from "../src/types";
 
@@ -101,5 +103,45 @@ const filler: ProductDocument = {
 const fillerIssues = usabilityIssues(filler);
 assert.ok(fillerIssues.some((issue) => /complete one focused task/i.test(issue)));
 assert.ok(fillerIssues.some((issue) => /duplicate/i.test(issue)));
+
+const rss = `<?xml version="1.0"?><rss><channel><item><title>vegan meal prep</title><ht:approx_traffic>20000+</ht:approx_traffic><pubDate>Mon, 30 Nov 2026 08:00:00 -0500</pubDate></item><item><title>jacksonville weather</title><ht:approx_traffic>1000+</ht:approx_traffic><pubDate>Mon, 30 Nov 2026 02:40:00 -0800</pubDate></item></channel></rss>`;
+const topics = parseGoogleTrendsRss(rss);
+assert.equal(topics[0].title, "vegan meal prep");
+assert.equal(topics[0].traffic, "20000+");
+const live = insightsFromGoogleTopics(topics, "vegan meal prep");
+assert.equal(live[0].source, "google");
+assert.match(live[0].whyTrending, /vegan meal prep/);
+assert.match(live[0].whyTrending, /20000\+/);
+assert.doesNotMatch(live[0].whyTrending, /will be popular|guaranteed/i);
+const focusedAway = insightsFromGoogleTopics(topics, "unrelated hobby");
+assert.match(focusedAway[0].whyTrending, /did not mention/i);
+
+const accepted = acceptAiInsights({
+  insights: [
+    { topicTitle: "vegan meal prep", niche: "Weeknight vegan cooks", exampleConcept: "Vegan Prep Checklist", whyTrending: "People are searching vegan meal prep today.", buyerSignal: "They want dinners they can pack tonight.", traffic: "999999" },
+    { topicTitle: "invented topic", niche: "Nope", exampleConcept: "Nope", whyTrending: "invented topic is huge", buyerSignal: "nope" },
+  ],
+}, topics);
+assert.equal(accepted.length, 1);
+assert.equal(accepted[0].traffic, "20000+");
+assert.equal(accepted[0].source, "google-ai");
+assert.equal(trendForNiche("Weeknight vegan cooks", accepted[0])?.topicTitle, "vegan meal prep");
+assert.equal(trendForNiche("Pet shop owners", accepted[0]), null);
+
+const timed = manufactureLocally(
+  product("planner", "Planner / Workbook", "30-day structure"),
+  "Weeknight vegan cooks",
+  "",
+  "English",
+  accepted[0],
+);
+assert.match(timed.productContent, /vegan meal prep/);
+assert.match(timed.productContent, /not a promise the product will sell/);
+assert.equal(timed.document?.appeal?.name, "Citrus kitchen");
+const html = renderProductHtml(planner);
+assert.match(html, /Citrus kitchen/);
+assert.match(html, /#65a30d/);
+assert.match(html, /A week of vegan meals you can actually cook/);
+assert.match(html, /Day 1: Breakfasts you already cook/);
 
 console.log("PASS local factory smoke");

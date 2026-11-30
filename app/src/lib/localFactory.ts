@@ -1,11 +1,10 @@
-import type { ManufactureResult, ProductType } from "../types";
+import type { ManufactureResult, ProductTrend, ProductType } from "../types";
+import { withAppeal } from "./appeal";
 import { buildDocument, listingFor, renderProduct, titleCase } from "./productModel";
+import { trendForNiche } from "./trends";
 import { assertUsable } from "./usability";
 
-export interface TrendIdea {
-  niche: string;
-  exampleConcept: string;
-  whyTrending: string;
+export interface TrendIdea extends ProductTrend {
   source: "starter";
 }
 
@@ -45,7 +44,10 @@ export function localTrendIdeas(query: string): TrendIdea[] {
     niche: `${topic} ${suffix}`,
     exampleConcept,
     whyTrending: `Demand-research starter: ${whyTrending}`,
+    buyerSignal: whyTrending,
+    momentum: "Research starter, not a live search count",
     source: "starter" as const,
+    topicTitle: topic,
   }));
 }
 
@@ -54,9 +56,10 @@ export function manufactureLocally(
   rawNiche: string,
   rawAngle: string,
   language: string,
+  trend?: ProductTrend | null,
 ): ManufactureResult {
   const format = product.id as "planner" | "prompts" | "templates" | "guide" | "checklist" | "swipe";
-  const document = buildDocument(format, rawNiche, rawAngle, language);
+  const document = withAppeal(buildDocument(format, rawNiche, rawAngle, language), trendForNiche(rawNiche, trend));
   assertUsable(document);
   const listing = listingFor(document, product.code);
   return {

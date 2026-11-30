@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from "react";
 import { PRODUCTS, LANGUAGES, PRESET_NICHES } from "./constants";
-import { ProductType, ManufactureResult } from "./types";
+import { ProductType, ManufactureResult, ProductTrend } from "./types";
 import { ArchiveView } from "./components/ArchiveView";
 import { Header } from "./components/Header";
 import { QueueView } from "./components/QueueView";
@@ -14,6 +14,7 @@ import { trackEvent } from "./analytics";
 import { parseJsonResponse } from "./lib/http";
 import { hasRemoteApi } from "./api-base";
 import { detectLocalFormat, localTrendIdeas, manufactureLocally, suggestNiches } from "./lib/localFactory";
+import { fetchPublicGoogleTopics, insightsFromGoogleTopics, trendForNiche } from "./lib/trends";
 import { ARCHIVE_KEY, upsertArchiveItem } from "./lib/archive";
 import { authHeaders, fetchAccount, fetchBillingConfig, type AccountInfo, type BillingConfig } from "./lib/billingClient";
 
@@ -65,9 +66,11 @@ export default function App() {
   const [watermarkText, setWatermarkText] = useState("");
 
   const [trendsSearchQuery, setTrendsSearchQuery] = useState("");
-  const [trendsResults, setTrendsResults] = useState<Array<{ niche: string; exampleConcept?: string; whyTrending?: string }>>([]);
+  const [trendsResults, setTrendsResults] = useState<ProductTrend[]>([]);
   const [trendsLoading, setTrendsLoading] = useState(false);
   const [trendsError, setTrendsError] = useState<string | null>(null);
+  const [trendFeed, setTrendFeed] = useState<"google" | "google-ai" | "starter" | null>(null);
+  const [selectedTrend, setSelectedTrend] = useState<ProductTrend | null>(null);
   const [isDetecting, setIsDetecting] = useState(false);
   const [pendingCount, setPendingCount] = useState(0);
 
@@ -183,23 +186,44 @@ export default function App() {
     };
   }, []);
 
+  const showStarterTrends = (message: string) => {
+    setTrendsResults(localTrendIdeas(trendsSearchQuery));
+    setTrendFeed("starter");
+    setTrendsError(message);
+  };
+
+  const showPublicGoogleTrends = async (note: string | null) => {
+    const topics = await fetchPublicGoogleTopics();
+    setTrendsResults(insightsFromGoogleTopics(topics, trendsSearchQuery));
+    setTrendFeed("google");
+    setTrendsError(note);
+  };
+
   const handleSearchTrends = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     setTrendsLoading(true);
     setTrendsError(null);
     try {
-      if (!hasRemoteApi) {
-        setTrendsResults(localTrendIdeas(trendsSearchQuery));
-        return;
+      if (hasRemoteApi) {
+        try {
+          const qParam = encodeURIComponent(trendsSearchQuery.trim() || "currently trending digital product niches 2026");
+          const res = await fetch(`/api/trending-niches?q=${qParam}`, { headers: authHeaders() });
+          const data = await parseJsonResponse(res);
+          if (!res.ok) throw new Error(data.error || "Failed to fetch live trends.");
+          const trends = Array.isArray(data.trends) ? data.trends as ProductTrend[] : [];
+          if (!trends.length) throw new Error("No live trends.");
+          setTrendsResults(trends);
+          setTrendFeed(data.source === "google-ai" ? "google-ai" : "google");
+          setTrendsError(typeof data.note === "string" ? data.note : null);
+          return;
+        } catch {
+          await showPublicGoogleTrends("The hosted scan did not respond. These titles come straight from Google's US daily feed.");
+          return;
+        }
       }
-      const qParam = encodeURIComponent(trendsSearchQuery.trim() || "currently trending digital product niches 2026");
-      const res = await fetch(`/api/trending-niches?q=${qParam}`, { headers: authHeaders() });
-      const data = await parseJsonResponse(res);
-      if (!res.ok) throw new Error(data.error || "Failed to fetch live trends.");
-      setTrendsResults(data.trends || []);
-    } catch (err: any) {
-      setTrendsResults(localTrendIdeas(trendsSearchQuery));
-      setTrendsError("Live search is temporarily unavailable, so these are demand-research starters rather than live trend claims.");
+      await showPublicGoogleTrends("Live Google US daily searches. Host the API with DEEPSEEK_API_KEY and Deepseek will name the buyer behind each search. Search counts stay on that hosted scan.");
+    } catch {
+      showStarterTrends("Live Google search is temporarily unavailable, so these are demand-research starters rather than live trend claims.");
     } finally {
       setTrendsLoading(false);
     }
@@ -269,7 +293,7 @@ export default function App() {
         const productsToMake = selectedProduct.id === "all" ? PRODUCTS : [selectedProduct];
         if (!hasRemoteApi) {
           for (const p of productsToMake) {
-            const result = manufactureLocally(p, currentNiche, angle, language);
+            const result = manufactureLocally(p, currentNiche, angle, language, trendForNiche(currentNiche, selectedTrend));
             newResults.push(result);
             archive = upsertArchiveItem(archive, result);
           }
@@ -286,6 +310,7 @@ export default function App() {
               niche: currentNiche,
               angle: angle.trim() || undefined,
               language: language !== "English" ? language : undefined,
+              trend: trendForNiche(currentNiche, selectedTrend) || undefined,
             }),
             signal: AbortSignal.timeout(30000),
           });
@@ -350,6 +375,7 @@ export default function App() {
             niche: currentNiche,
             angle: angle.trim() || undefined,
             language: language !== "English" ? language : undefined,
+            trend: trendForNiche(currentNiche, selectedTrend) || undefined,
           }),
         });
         const data = await parseJsonResponse(response);
@@ -386,7 +412,7 @@ export default function App() {
     try {
       for (const currentNiche of starterNiches) {
         for (const p of productsToMake) {
-          const result = manufactureLocally(p, currentNiche, angle, language);
+          const result = manufactureLocally(p, currentNiche, angle, language, trendForNiche(currentNiche, selectedTrend));
           newResults.push(result);
           archive = upsertArchiveItem(archive, result);
         }
@@ -425,6 +451,7 @@ export default function App() {
             niches,
             angle: angle.trim() || undefined,
             language,
+            trend: selectedTrend || undefined,
           }),
         });
         const data = await parseJsonResponse(res);
@@ -679,26 +706,28 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="mt-8 p-4 sm:p-6 bg-emerald-50 rounded-xl border border-emerald-100">
-                  <div className="flex items-center gap-2 mb-4">
-                    <Globe className="w-5 h-5 text-emerald-600" />
-                    <h4 className="font-semibold text-emerald-900">{hasRemoteApi ? "Google Search Trend Radar" : "Demand Idea Radar"}</h4>
+                <div className="mt-8 p-4 sm:p-6 rounded-xl border border-orange-200 bg-gradient-to-br from-orange-50 via-amber-50 to-sky-50">
+                  <div className="flex items-center gap-2 mb-2">
+                    <Globe className="w-5 h-5 text-orange-600" />
+                    <h4 className="font-semibold text-orange-950">Live Google trend scan</h4>
                   </div>
-                  <p className="text-xs text-emerald-800/75 mb-4">
-                    {hasRemoteApi ? "Scan live search signals for a focused market." : "Generate focused demand-research starters, then validate them before publishing."}
+                  <p className="text-xs text-orange-950/80 mb-4">
+                    Reads Google&apos;s US daily searches
+                    {trendFeed === "google-ai" ? " and Deepseek names a buyer for each one." : "."}
+                    {" "}A spike is attention right now, not a promise of future sales.
                   </p>
                   <form className="flex flex-col sm:flex-row gap-3 mb-4" onSubmit={handleSearchTrends}>
                     <input
                       type="text"
-                      className="w-full min-w-0 flex-1 bg-white border border-emerald-200 rounded-lg px-4 py-2 text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
-                      placeholder={hasRemoteApi ? "Search live trends..." : "Explore a market..."}
+                      className="w-full min-w-0 flex-1 bg-white border border-orange-200 rounded-lg px-4 py-2 text-sm focus:ring-2 focus:ring-orange-500 outline-none"
+                      placeholder="Focus the scan, or leave blank for today's searches"
                       value={trendsSearchQuery}
                       onChange={(e) => setTrendsSearchQuery(e.target.value)}
                     />
                     <button
                       type="submit"
                       disabled={trendsLoading}
-                      className="w-full sm:w-auto shrink-0 px-6 py-2 bg-emerald-600 text-white rounded-lg text-sm font-medium hover:bg-emerald-700 disabled:opacity-50"
+                      className="w-full sm:w-auto shrink-0 px-6 py-2 bg-orange-600 text-white rounded-lg text-sm font-medium hover:bg-orange-700 disabled:opacity-50"
                     >
                       {trendsLoading ? "Scanning..." : "Scan"}
                     </button>
@@ -710,13 +739,30 @@ export default function App() {
                   )}
                   {trendsResults.length > 0 && (
                     <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4 mt-4">
-                      {trendsResults.map((item, i) => (
-                        <div key={i} className="bg-white p-4 rounded-lg border border-emerald-100 shadow-sm cursor-pointer hover:border-emerald-300" onClick={() => setNiche(item.niche)}>
-                          <div className="text-sm font-semibold text-emerald-800 mb-1">{item.niche}</div>
-                          <div className="text-xs text-emerald-600/80 mb-2">{item.exampleConcept}</div>
-                          <div className="text-[10px] text-gray-500 line-clamp-2">{item.whyTrending}</div>
-                        </div>
-                      ))}
+                      {trendsResults.map((item, i) => {
+                        const selected = selectedTrend?.topicTitle === item.topicTitle && selectedTrend?.niche === item.niche;
+                        const badge = item.source === "google-ai" ? "Live Google + Deepseek" : item.source === "google" ? "Live Google" : "Demand-research starter";
+                        return (
+                          <button
+                            type="button"
+                            key={`${item.topicTitle}-${i}`}
+                            className={`text-left bg-white p-4 rounded-lg border shadow-sm hover:border-orange-300 break-words ${selected ? "border-orange-500 ring-2 ring-orange-200" : "border-orange-100"}`}
+                            onClick={() => {
+                              setNiche(item.niche);
+                              setSelectedTrend(item);
+                            }}
+                          >
+                            <div className="text-[10px] font-bold uppercase tracking-wider text-orange-700 mb-1">{badge}</div>
+                            <div className="text-sm font-semibold text-orange-950 mb-1">{item.niche}</div>
+                            <div className="text-xs text-sky-800 mb-1">{item.exampleConcept}</div>
+                            <div className="text-[11px] font-medium text-orange-800 mb-1">{item.momentum}</div>
+                            <div className="text-[10px] text-gray-600 line-clamp-3">{item.whyTrending}</div>
+                            {item.buyerSignal && item.buyerSignal !== item.whyTrending && (
+                              <div className="text-[10px] text-gray-500 line-clamp-2 mt-1">{item.buyerSignal}</div>
+                            )}
+                          </button>
+                        );
+                      })}
                     </div>
                   )}
                 </div>

@@ -7,7 +7,7 @@ Prompt packs are **Gumroad-only**. Etsy prohibits selling AI prompt bundles.
 ## Architecture
 
 - **Frontend:** Vite + React, deployed to GitHub Pages (`npx vite build`). It includes an in-browser factory so the core product remains usable when no API origin is configured.
-- **Backend:** Express in `server.ts` (Deepseek generation by default, queue, billing). Host this separately. Do not put `DEEPSEEK_API_KEY` or `GEMINI_API_KEY` in the client. Gemini, OpenAI, and NVIDIA are optional `LLM_PROVIDER` overrides.
+- **Backend:** Express in `server.ts` (Deepseek generation by default, queue, billing). Host this separately. Do not put `DEEPSEEK_API_KEY` or `GEMINI_API_KEY` in the client. Gemini, OpenAI, and NVIDIA are optional `LLM_PROVIDER` overrides. `GET /api/trending-niches` reads Google's US daily trends feed and, when the active provider key is set, asks that model to name a buyer for each search. The browser scan can read the same feed without a key. Search spikes are current attention, not a sales forecast.
 - **Auth / archive:** Firebase Auth + Firestore for signed-in users; `localStorage` key `dropkit_archive` when signed out.
 
 ```

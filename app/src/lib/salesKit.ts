@@ -1,6 +1,8 @@
 import JSZip from "jszip";
 import type { ManufactureResult } from "../types";
 import { ETSY_AI_DISCLOSURE, ETSY_PROMPT_PACK_NOTICE } from "../types";
+import { buildProductPdf } from "./export";
+import { renderProductHtml } from "./productPage";
 
 function slug(s: string): string {
   return (s || "untitled").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "").slice(0, 60);
@@ -98,6 +100,7 @@ ${eligible ? `- [ ] Etsy → Shop Manager → Listings → Add a listing (Digita
 - [ ] Tags: paste all 13 tags
 - [ ] Description: paste the listing description (keep the AI disclosure paragraph)
 - [ ] Production: set attribution to **Designed by the seller**, not handmade
+- [ ] Open \`product.html\` and \`product.pdf\` and confirm the pages look like the product you want to sell
 - [ ] Upload the product PDF${item.coverImage ? " and use \`cover.png\` for listing images" : ""}
 - [ ] Set the price and publish` : `- [ ] Skip Etsy. ${ETSY_PROMPT_PACK_NOTICE}`}
 
@@ -114,6 +117,8 @@ export async function exportSalesKit(item: ManufactureResult): Promise<void> {
   const zip = new JSZip();
   const base = slug(item.productTitle) || "product";
   zip.file("product.md", buildProductMarkdown(item));
+  zip.file("product.html", renderProductHtml(item));
+  zip.file("product.pdf", buildProductPdf(item, "").output("arraybuffer"));
   zip.file("listing-copy.txt", buildListingCopy(item));
   zip.file("LAUNCH-CHECKLIST.md", buildLaunchChecklist(item));
   if (item.coverImage && item.coverImage.startsWith("data:")) {

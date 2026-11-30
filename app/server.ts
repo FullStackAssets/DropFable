@@ -8,8 +8,10 @@ import { GoogleGenAI, Type } from "@google/genai";
 import { BILLING_ENABLED, meter } from "./billing";
 import { registerBillingWebhook, registerBillingRoutes, requireQuota } from "./billing-routes";
 import { resolveLlmProvider } from "./src/lib/llmProvider";
+import { withAppeal } from "./src/lib/appeal";
 import { coerceDocument, formatInstructions, renderProduct } from "./src/lib/productModel";
-import type { ProductFormat } from "./src/lib/productTypes";
+import type { ProductFormat, ProductTrend } from "./src/lib/productTypes";
+import { acceptAiInsights, asTrendInsight, insightsFromGoogleTopics, parseGoogleTrendsRss, trendForNiche, trendResearchPrompt, type GoogleTopic } from "./src/lib/trends";
 import { usabilityIssues } from "./src/lib/usability";
 
 const app = express();
@@ -488,6 +490,7 @@ interface Task {
   niche: string;
   angle?: string;
   language: string;
+  trend?: ProductTrend;
   status: "pending" | "processing" | "completed" | "failed";
   result?: any;
   error?: string;
@@ -522,7 +525,7 @@ function saveQueue(tasks: Task[]) {
 let taskQueue: Task[] = loadQueue();
 
 // Core content generation utility shared by synchronous manufacture and the background queue
-async function manufactureProduct(productId: string, niche: string, angle?: string, language?: string, opts?: LlmCallOptions) {
+async function manufactureProduct(productId: string, niche: string, angle?: string, language?: string, opts?: LlmCallOptions & { trend?: ProductTrend | null }) {
   if (!productId || !specMap[productId]) {
     throw new Error("Invalid product ID selected.");
   }
@@ -571,11 +574,12 @@ ${formatInstructions(format)}`;
     const withDisclosure = listingDescription.includes(ETSY_AI_DISCLOSURE)
       ? listingDescription
       : `${listingDescription.trim()}\n\n${ETSY_AI_DISCLOSURE}`;
+    const enriched = withAppeal(document, trendForNiche(niche, asTrendInsight(opts?.trend)));
     return {
       ...parsed,
-      productTitle: document.title || parsed.productTitle,
-      productContent: renderProduct(document),
-      document,
+      productTitle: enriched.title || parsed.productTitle,
+      productContent: renderProduct(enriched),
+      document: enriched,
       productId,
       etsyEligible,
       listingDescription: etsyEligible ? withDisclosure : listingDescription,
@@ -714,7 +718,7 @@ async function processQueueRunner() {
       console.log(`[Queue] Starting task ${task.id} (Product: ${task.productId}, Niche: ${task.niche})`);
 
       try {
-        const result = await manufactureProduct(task.productId, task.niche, task.angle, task.language);
+        const result = await manufactureProduct(task.productId, task.niche, task.angle, task.language, { trend: task.trend });
         task.status = "completed";
         task.result = result;
         task.completedAt = new Date().toISOString();
@@ -754,8 +758,8 @@ app.get("/api/health", (_req, res) => {
 // 1. Instant/Synchronous Manufacture Endpoint
 app.post("/api/manufacture", rateLimit, requireQuota(), async (req, res) => {
   try {
-    const { productId, niche, angle, language } = req.body;
-    const data = await manufactureProduct(productId, niche, angle, language);
+    const { productId, niche, angle, language, trend } = req.body;
+    const data = await manufactureProduct(productId, niche, angle, language, { trend });
     return res.json(data);
   } catch (error: any) {
     console.error("Manufacturing Jammed Error:", error);
@@ -783,6 +787,7 @@ interface ManufactureAllJob {
   niche: string;
   angle?: string;
   language?: string;
+  trend?: ProductTrend | null;
   status: "running" | "completed" | "cancelled";
   formats: AllFormatState[];
   createdAt: string;
@@ -839,6 +844,7 @@ async function runManufactureAllJob(job: ManufactureAllJob) {
       console.log(`[manufacture-all] job ${job.id}: generating ${f.productId}...`);
       const data = await manufactureProduct(f.productId, job.niche, job.angle, job.language, {
         signal: controller.signal,
+        trend: job.trend,
       });
       if (job.cancelled) {
         f.status = "pending";
@@ -898,7 +904,7 @@ async function consumeQuotaUnits(
 }
 
 app.post("/api/manufacture-all", rateLimit, async (req, res) => {
-  const { niche, angle, language } = req.body;
+  const { niche, angle, language, trend } = req.body;
   if (!niche || !String(niche).trim()) {
     return res.status(400).json({ error: "Niche/Audience is required." });
   }
@@ -910,6 +916,7 @@ app.post("/api/manufacture-all", rateLimit, async (req, res) => {
     niche: String(niche).trim(),
     angle: typeof angle === "string" && angle.trim() ? angle.trim() : undefined,
     language: language || "English",
+    trend: trendForNiche(String(niche), asTrendInsight(trend)),
     status: "running",
     formats: MANUFACTURE_ALL_IDS.map((pid) => ({
       productId: pid,
@@ -1174,7 +1181,8 @@ app.get("/api/queue", (req, res) => {
 
 app.post("/api/queue", (req, res) => {
   try {
-    const { productId, niches, angle, language } = req.body;
+    const { productId, niches, angle, language, trend } = req.body;
+    const incomingTrend = asTrendInsight(trend);
 
     if (!productId || !specMap[productId]) {
       return res.status(400).json({ error: "Invalid product ID selected." });
@@ -1198,6 +1206,7 @@ app.post("/api/queue", (req, res) => {
         niche: cleanNiche,
         angle: angle?.trim() || undefined,
         language: language || "English",
+        trend: trendForNiche(cleanNiche, incomingTrend) || undefined,
         status: "pending",
         createdAt: new Date().toISOString()
       };
@@ -1294,67 +1303,66 @@ app.post("/api/archive/remove", (req, res) => {
   }
 });
 
-// Trending Niches via Google Trends RSS + NVIDIA LLM (no Gemini required)
-const NVIDIA_TRENDS_MODEL = process.env.NVIDIA_TRENDS_MODEL || "moonshotai/kimi-k3";
-
-interface TrendTopic { title: string; traffic: string; pubDate: string; }
-
-async function fetchGoogleTrendsTopics(limit = 12): Promise<TrendTopic[]> {
-  const rssUrl = "https://trends.google.com/trending/rss?geo=US";
-  const resp = await fetch(rssUrl, {
+async function fetchGoogleTrendsTopics(limit = 12): Promise<GoogleTopic[]> {
+  const resp = await fetch("https://trends.google.com/trending/rss?geo=US", {
     headers: { "User-Agent": "Mozilla/5.0 (compatible; Dropfable/1.0)" },
     signal: AbortSignal.timeout(15000),
   });
   if (!resp.ok) throw new Error(`Google Trends RSS returned HTTP ${resp.status}`);
-  const xml = await resp.text();
-  const items: TrendTopic[] = [];
-  const itemRe = /<item>([\s\S]*?)<\/item>/g;
-  let m: RegExpExecArray | null;
-  while ((m = itemRe.exec(xml)) && items.length < limit) {
-    const body = m[1];
-    const title = (body.match(/<title>([\s\S]*?)<\/title>/)?.[1] || "").trim();
-    const traffic = (body.match(/<ht:approx_traffic>([\s\S]*?)<\/ht:approx_traffic>/)?.[1] || "").trim();
-    const pubDate = (body.match(/<pubDate>([\s\S]*?)<\/pubDate>/)?.[1] || "").trim();
-    if (title) items.push({ title, traffic, pubDate });
+  const topics = parseGoogleTrendsRss(await resp.text(), limit);
+  if (!topics.length) throw new Error("No trending topics found in Google Trends feed.");
+  return topics;
+}
+
+async function readTrendInsights(topics: GoogleTopic[], query: string): Promise<unknown | null> {
+  const user = trendResearchPrompt(topics, query);
+  const system = "You explain live Google searches for a digital-product seller. You never invent search counts, dates, medical treatment, legal advice, or income.";
+  const call = { timeoutMs: 60000 };
+  if (LLM_PROVIDER === "deepseek") {
+    if (!DEEPSEEK_API_KEY) return null;
+    return openAiCompatibleJson({
+      baseUrl: RESOLVED_LLM.baseUrl,
+      apiKey: DEEPSEEK_API_KEY,
+      model: RESOLVED_LLM.model,
+      label: "Deepseek trends",
+      system,
+      user,
+      call,
+    });
   }
-  if (!items.length) throw new Error("No trending topics found in Google Trends feed.");
-  return items;
-}
-
-function templateTrendsFromTopics(topics: TrendTopic[], query: string) {
-  return topics.slice(0, 5).map((t) => ({
-    niche: t.title,
-    whyTrending: `Trending on Google US${t.traffic ? ` with ${t.traffic} searches` : ""}${t.pubDate ? ` (${t.pubDate})` : ""}. Relevant to "${query}".`,
-    exampleConcept: `30-Day ${t.title} Planner`,
-  }));
-}
-
-async function nvidiaTrendsFromTopics(topics: TrendTopic[], query: string) {
-  const topicList = topics.map((t, i) => `${i + 1}. ${t.title}${t.traffic ? ` (${t.traffic} searches)` : ""}`).join("\n");
-  const resp = await fetch("https://integrate.api.nvidia.com/v1/chat/completions", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${NVIDIA_API_KEY}` },
-    body: JSON.stringify({
-      model: NVIDIA_TRENDS_MODEL,
-      messages: [
-        { role: "system", content: "You are a digital-product niche researcher. Reply with ONLY a JSON array, no markdown fences, no commentary." },
-        { role: "user", content: `These topics are trending on Google US right now:\n${topicList}\n\nUser focus: "${query}".\n\nIdentify 5 highly relevant, specific, realistic digital-product niches inspired by these trends. For each return an object with exactly these keys: "niche" (short audience/topic name), "whyTrending" (one sentence tying it to the trend), "exampleConcept" (one concrete digital product idea, e.g. "30-Day Email Marketing Planner"). Do not return placeholders.` },
-      ],
-      temperature: 0.7,
-      max_tokens: 1200,
-    }),
-    signal: AbortSignal.timeout(60000),
+  if (LLM_PROVIDER === "nvidia") {
+    if (!NVIDIA_API_KEY) return null;
+    const model = process.env.NVIDIA_TRENDS_MODEL || process.env.NVIDIA_MODEL || "moonshotai/kimi-k3";
+    return openAiCompatibleJson({
+      baseUrl: "https://integrate.api.nvidia.com/v1",
+      apiKey: NVIDIA_API_KEY,
+      model,
+      label: "NVIDIA trends",
+      system,
+      user,
+      call,
+    });
+  }
+  if (LLM_PROVIDER === "openai") {
+    if (!OPENAI_API_KEY) return null;
+    return openAiCompatibleJson({
+      baseUrl: "https://api.openai.com/v1",
+      apiKey: OPENAI_API_KEY,
+      model: process.env.OPENAI_MODEL || "gpt-4o-mini",
+      label: "OpenAI trends",
+      system,
+      user,
+      call,
+    });
+  }
+  if (!geminiApiKey) return null;
+  const response = await ai.models.generateContent({
+    model: GEMINI_MODELS[0],
+    contents: user,
+    config: { systemInstruction: system, responseMimeType: "application/json" },
   });
-  if (!resp.ok) {
-    const txt = await resp.text().catch(() => "");
-    throw new Error(`NVIDIA API returned HTTP ${resp.status}${txt ? `: ${txt.slice(0, 200)}` : ""}`);
-  }
-  const data: any = await resp.json();
-  const content = (data?.choices?.[0]?.message?.content || "").trim();
-  const jsonStr = content.replace(/^```(?:json)?/i, "").replace(/```\s*$/, "").trim();
-  const parsed = JSON.parse(jsonStr);
-  if (!Array.isArray(parsed) || !parsed.length) throw new Error("NVIDIA API returned no trends.");
-  return parsed;
+  if (!response.text) return null;
+  return JSON.parse(response.text);
 }
 
 app.get("/api/trending-niches", rateLimit, requireQuota(), async (req, res) => {
@@ -1362,16 +1370,24 @@ app.get("/api/trending-niches", rateLimit, requireQuota(), async (req, res) => {
   try {
     console.log(`[Trends] Fetching Google Trends for: "${query}"`);
     const topics = await fetchGoogleTrendsTopics(12);
-    if (NVIDIA_API_KEY) {
-      try {
-        const trends = await nvidiaTrendsFromTopics(topics, query);
-        return res.json({ success: true, trends, modelUsed: `nvidia/${NVIDIA_TRENDS_MODEL}`, source: "google-trends" });
-      } catch (llmErr: any) {
-        console.warn("[Trends] NVIDIA enrichment failed, using template fallback:", llmErr.message || llmErr);
+    let trends = insightsFromGoogleTopics(topics, query);
+    let source = "google";
+    let modelUsed = "google-trends";
+    const keyName = LLM_PROVIDER === "deepseek" ? "DEEPSEEK_API_KEY" : LLM_PROVIDER === "nvidia" ? "NVIDIA_API_KEY" : LLM_PROVIDER === "openai" ? "OPENAI_API_KEY" : "GEMINI_API_KEY";
+    let note: string | undefined = `Live Google topics. Set ${keyName} so ${LLM_PROVIDER} can name the buyer behind each search.`;
+    try {
+      const raw = await readTrendInsights(topics, query);
+      const accepted = raw ? acceptAiInsights(raw, topics) : [];
+      if (accepted.length) {
+        trends = accepted;
+        source = "google-ai";
+        modelUsed = `${LLM_PROVIDER}/${RESOLVED_LLM.model}`;
+        note = undefined;
       }
+    } catch (llmErr: any) {
+      console.warn("[Trends] AI reading failed, keeping live Google topics:", llmErr.message || llmErr);
     }
-    const trends = templateTrendsFromTopics(topics, query);
-    return res.json({ success: true, trends, modelUsed: "template", source: "google-trends", note: "Set NVIDIA_API_KEY for AI-enriched niche ideas." });
+    return res.json({ success: true, trends, modelUsed, source, fetchedAt: new Date().toISOString(), note });
   } catch (err: any) {
     console.warn("[Trends] Failed:", err.message || err);
     return res.status(502).json({ error: "Trend lookup is temporarily unavailable. Please try again." });

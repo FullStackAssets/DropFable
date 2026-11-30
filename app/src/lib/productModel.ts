@@ -197,11 +197,41 @@ export function buildDocument(format: ProductFormat, rawNiche: string, angle: st
 }
 
 export function renderProduct(doc: ProductDocument): string {
+  const appeal = doc.appeal;
+  const trend = doc.trend && doc.trend.source !== "starter" ? doc.trend : undefined;
   const lines = [
     `# ${doc.title}`,
     "",
     doc.intro,
     "",
+  ];
+  if (appeal) {
+    lines.push(
+      `## Why a buyer stops for this`,
+      "",
+      appeal.coverLine,
+      "",
+      appeal.buyerHook,
+      "",
+      `> ${appeal.pullQuote}`,
+      "",
+    );
+  }
+  if (trend) {
+    const volume = trend.traffic ? ` Google estimates about ${trend.traffic} searches.` : "";
+    const when = trend.pubDate ? ` Listed ${trend.pubDate}.` : "";
+    lines.push(
+      `## What people are searching`,
+      "",
+      trend.whyTrending,
+      "",
+      trend.buyerSignal,
+      "",
+      `${volume}${when} This is attention right now, not a promise the product will sell.`.trim(),
+      "",
+    );
+  }
+  lines.push(
     "## Who this is for",
     "",
     `- Audience: ${doc.brief.audience}`,
@@ -215,7 +245,7 @@ export function renderProduct(doc: ProductDocument): string {
     "",
     "Do one section at a time. Save the artifact before you start the next section.",
     "",
-  ];
+  );
 
   if (doc.planner) {
     for (const day of doc.planner.days) {

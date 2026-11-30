@@ -46,7 +46,7 @@ export function Header({
             DropKit Factory
           </h1>
           <div className="hidden lg:flex flex-col w-24 pl-6 border-l border-gray-200">
-            <span className="text-[10px] uppercase tracking-widest text-gray-400 mb-1">Niche Trend</span>
+            <span className="text-[10px] uppercase tracking-widest text-gray-400 mb-1">Sample curve</span>
             <div className="h-4 w-full">
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={NICHE_TREND_DATA}>

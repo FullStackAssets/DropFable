@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import type { ProductDocument } from "./lib/productTypes";
 
-export type { ProductDocument, ProductFormat, Readiness } from "./lib/productTypes";
+export type { ProductAppeal, ProductDocument, ProductFormat, ProductTrend, Readiness } from "./lib/productTypes";
 
 export interface ProductType {
   id: string;

@@ -1,5 +1,7 @@
 import { jsPDF } from "jspdf";
-import type { ManufactureResult } from "../types";
+import type { ManufactureResult, ProductAppeal } from "../types";
+import { appealFor } from "./appeal";
+import { renderProductHtml } from "./productPage";
 
 const FOOTER_DEFAULT = "Manufactured by DropKit Digital Factory";
 
@@ -38,30 +40,17 @@ ${item.productContent}
 }
 
 export function exportProductHtml(item: ManufactureResult): void {
-  const safeTitle = (item.productTitle || "dropkit-product").replace(/<[^>]*>?/gm, "");
-  const escaped = (item.productContent || "").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  const htmlContent = `<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>${safeTitle}</title>
-    <style>
-        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background-color: #f9fafb; color: #111827; line-height: 1.6; max-width: 800px; margin: 0 auto; padding: 2rem; }
-        h1 { font-size: 2.25rem; font-weight: 800; margin-bottom: 1rem; }
-        .niche { color: #6b7280; font-size: 1rem; margin-bottom: 2rem; text-transform: uppercase; letter-spacing: 0.05em; font-weight: 600; }
-        .content { background: white; padding: 2.5rem; border-radius: 0.5rem; box-shadow: 0 1px 3px rgba(0,0,0,0.1); white-space: pre-wrap; font-size: 1.125rem; }
-        .footer { margin-top: 3rem; text-align: center; color: #9ca3af; font-size: 0.875rem; }
-    </style>
-</head>
-<body>
-    <h1>${safeTitle}</h1>
-    <div class="niche">Target Audience: ${item.originalNiche || "General"}</div>
-    <div class="content">${escaped}</div>
-    <div class="footer">${FOOTER_DEFAULT}</div>
-</body>
-</html>`;
-  triggerDownload(htmlContent, "text/html;charset=utf-8", `${slug(safeTitle) || "dropkit-product"}.html`);
+  const safeTitle = item.productTitle || "dropkit-product";
+  triggerDownload(renderProductHtml(item), "text/html;charset=utf-8", `${slug(safeTitle) || "dropkit-product"}.html`);
+}
+
+function rgb(hex: string): [number, number, number] {
+  const value = hex.replace("#", "");
+  return [parseInt(value.slice(0, 2), 16), parseInt(value.slice(2, 4), 16), parseInt(value.slice(4, 6), 16)];
+}
+
+function lookFor(item: ManufactureResult): ProductAppeal {
+  return item.document?.appeal ?? appealFor(item.originalNiche || item.productTitle || "This download");
 }
 
 function pdfFooter(doc: jsPDF, watermarkText: string): void {
@@ -73,7 +62,7 @@ function pdfFooter(doc: jsPDF, watermarkText: string): void {
   doc.setFontSize(11);
 }
 
-function renderStructuredContent(doc: jsPDF, content: string, watermarkText: string): void {
+function renderStructuredContent(doc: jsPDF, content: string, watermarkText: string, accent: [number, number, number], ink: [number, number, number]): void {
   const lines = (content || "").split(/\r?\n/);
   let y = 20;
   const ensurePage = () => {
@@ -92,6 +81,7 @@ function renderStructuredContent(doc: jsPDF, content: string, watermarkText: str
       ensurePage();
       doc.setFont("helvetica", "bold");
       doc.setFontSize(13);
+      doc.setTextColor(accent[0], accent[1], accent[2]);
       const headingLines = doc.splitTextToSize(heading, 180);
       for (const h of headingLines) {
         ensurePage();
@@ -100,6 +90,7 @@ function renderStructuredContent(doc: jsPDF, content: string, watermarkText: str
       }
       doc.setFont("helvetica", "normal");
       doc.setFontSize(11);
+      doc.setTextColor(ink[0], ink[1], ink[2]);
       y += 2;
       continue;
     }
@@ -116,32 +107,75 @@ function renderStructuredContent(doc: jsPDF, content: string, watermarkText: str
   }
 }
 
-function renderProductPdf(doc: jsPDF, item: ManufactureResult, audience: string, watermarkText: string): void {
+function paintCover(doc: jsPDF, item: ManufactureResult, audience: string, watermarkText: string): void {
+  const look = lookFor(item);
+  const [pr, pg, pb] = rgb(look.paper);
+  const [ar, ag, ab] = rgb(look.accent);
+  const [sr, sg, sb] = rgb(look.sun);
+  const [ir, ig, ib] = rgb(look.ink);
+  doc.setFillColor(pr, pg, pb);
+  doc.rect(0, 0, 210, 297, "F");
+  doc.setFillColor(ar, ag, ab);
+  doc.rect(0, 0, 210, 42, "F");
+  doc.setFillColor(sr, sg, sb);
+  doc.rect(168, 10, 28, 22, "F");
+  doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
-  doc.setFontSize(24);
-  const titleLines = doc.splitTextToSize(item.productTitle || "", 180);
-  doc.text(titleLines, 105, 100, { align: "center" });
-
+  doc.setFontSize(11);
+  doc.text(look.name.toUpperCase(), 16, 18);
+  doc.setTextColor(ir, ig, ib);
+  doc.setFontSize(26);
+  const titleLines = doc.splitTextToSize(item.productTitle || "", 170);
+  doc.text(titleLines, 16, 64);
+  let y = 72 + titleLines.length * 10;
   doc.setFont("helvetica", "normal");
   doc.setFontSize(14);
-  const audienceY = 130 + titleLines.length * 10;
-  doc.text(`Target Audience: ${audience}`, 105, audienceY, { align: "center" });
-
-  if (item.coverImage) {
+  const cover = doc.splitTextToSize(look.coverLine, 170);
+  doc.text(cover, 16, y);
+  y += cover.length * 7 + 6;
+  doc.setFontSize(12);
+  const hook = doc.splitTextToSize(look.buyerHook, 170);
+  doc.text(hook, 16, y);
+  y += hook.length * 6 + 10;
+  doc.setFillColor(sr, sg, sb);
+  const quote = doc.splitTextToSize(look.pullQuote, 156);
+  const quoteHeight = 16 + quote.length * 6;
+  doc.roundedRect(16, y, 178, quoteHeight, 3, 3, "F");
+  doc.setTextColor(255, 255, 255);
+  doc.text(quote, 24, y + 10);
+  y += quoteHeight + 12;
+  doc.setTextColor(ir, ig, ib);
+  doc.setFontSize(11);
+  doc.text(`For ${audience}`, 16, y);
+  const trend = item.document?.trend;
+  if (trend && trend.source !== "starter") {
+    y += 10;
+    doc.setFillColor(...rgb(look.mist));
+    const signal = doc.splitTextToSize(`Google US daily trends: ${trend.topicTitle}. ${trend.momentum}. Attention now, not a sales promise.`, 160);
+    doc.roundedRect(16, y, 178, 12 + signal.length * 6, 3, 3, "F");
+    doc.text(signal, 22, y + 8);
+    y += 18 + signal.length * 6;
+  }
+  if (item.coverImage && y < 210) {
     try {
-      doc.addImage(item.coverImage, "PNG", 25, audienceY + 10, 160, 120);
+      doc.addImage(item.coverImage, "PNG", 25, y + 4, 160, 70);
     } catch (e) {
       console.error("PDF cover image skipped:", e);
     }
   }
   pdfFooter(doc, watermarkText);
+}
 
+function renderProductPdf(doc: jsPDF, item: ManufactureResult, audience: string, watermarkText: string): void {
+  paintCover(doc, item, audience, watermarkText);
   doc.addPage();
-  doc.setTextColor(0);
+  const [ir, ig, ib] = rgb(lookFor(item).ink);
+  doc.setTextColor(ir, ig, ib);
   doc.setFont("helvetica", "normal");
   doc.setFontSize(11);
   pdfFooter(doc, watermarkText);
-  renderStructuredContent(doc, item.productContent || "", watermarkText);
+  const look = lookFor(item);
+  renderStructuredContent(doc, item.productContent || "", watermarkText, rgb(look.accent), rgb(look.ink));
 }
 
 export function buildProductPdf(item: ManufactureResult, watermarkText: string): jsPDF {

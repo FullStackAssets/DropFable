@@ -60,6 +60,30 @@ export interface PromptGroup {
   items: PromptItem[];
 }
 
+export interface ProductAppeal {
+  name: string;
+  ink: string;
+  paper: string;
+  accent: string;
+  sun: string;
+  mist: string;
+  coverLine: string;
+  buyerHook: string;
+  pullQuote: string;
+}
+
+export interface ProductTrend {
+  niche: string;
+  exampleConcept: string;
+  whyTrending: string;
+  buyerSignal: string;
+  momentum: string;
+  source: "google" | "google-ai" | "starter";
+  topicTitle: string;
+  traffic?: string;
+  pubDate?: string;
+}
+
 export interface ProductDocument {
   format: ProductFormat;
   niche: string;
@@ -69,6 +93,8 @@ export interface ProductDocument {
   readiness: Readiness;
   intro: string;
   brief: LifeBrief;
+  appeal?: ProductAppeal;
+  trend?: ProductTrend;
   planner?: { days: PlannerDay[]; reviews: WeeklyReview[]; closing: string };
   checklist?: { lists: ChecklistList[] };
   guide?: { chapters: GuideChapter[] };

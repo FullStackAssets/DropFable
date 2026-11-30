@@ -81,13 +81,15 @@ async function main() {
 
     try {
       await page.setViewportSize({ width: 311, height: 844 });
-      await page.getByPlaceholder("Explore a market...").fill("Creator economy");
+      await page.getByPlaceholder("Focus the scan, or leave blank for today's searches").fill("Creator economy");
       await page.getByRole("button", { name: "Scan" }).click();
-      await page.getByText("Creator Economy Beginners").waitFor({ timeout: 10000 });
+      await page.getByText(/On Google US daily trends|Demand-research starter/).first().waitFor({ timeout: 15000 });
       await page.getByLabel("Primary Niche *").fill("Independent consultants");
       await page.getByRole("button", { name: "Manufacture Assets" }).click();
       await page.getByText("Day 1:").waitFor({ timeout: 10000 });
       await page.getByText("Structured starter. Review").waitFor({ timeout: 10000 });
+      await page.getByText("Why a buyer stops for this").waitFor({ timeout: 10000 });
+      await page.getByText("Coral signal").waitFor({ timeout: 10000 });
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
       if (overflow) throw new Error("page has horizontal overflow at 311px");
       console.log("PASS mobile offline manufacture flow");
@@ -105,6 +107,7 @@ async function main() {
       if (!/breakfast/i.test(day) || !/pan|container/i.test(day)) {
         throw new Error(`day 1 was not a meal-prep action: ${day.slice(0, 180)}`);
       }
+      await page.getByText("Citrus kitchen").waitFor({ timeout: 10000 });
       const kit = await expectDownload(page, "Download sales kit");
       console.log(`PASS vegan meal-prep reader and sales kit -> ${kit}`);
     } catch (e) {
