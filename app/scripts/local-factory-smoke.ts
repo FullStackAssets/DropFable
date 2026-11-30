@@ -144,4 +144,49 @@ assert.match(html, /#65a30d/);
 assert.match(html, /A week of vegan meals you can actually cook/);
 assert.match(html, /Day 1: Breakfasts you already cook/);
 
+const translatedGuide: ProductDocument = {
+  format: "guide",
+  niche: "Vegan Meal Prep Beginners",
+  angle: "",
+  language: "Japanese",
+  title: "平日の植物性ごはん準備",
+  readiness: "followable",
+  intro: "この手引きは、平日に植物性の食事を用意する人のための手順です。医療上の食事指導ではありません。",
+  brief: {
+    audience: "平日に植物性の食事を用意する人",
+    situation: "仕事のあと",
+    constraint: "手元の鍋だけ",
+    outcome: "翌日の食事が容器に入っている",
+    materials: ["鍋"],
+    boundary: "治療や栄養指導ではありません。",
+  },
+  guide: {
+    chapters: Array.from({ length: 6 }, (_, index) => ({
+      title: `手順${index + 1}`,
+      body: "平日に植物性の食事を用意する人は、一つの鍋で作って容器に分ける。".repeat(3),
+      example: "レンズ豆のスープを二食分に分ける。",
+      nextAction: "容器に日付を書く。",
+    })),
+  },
+};
+assert.equal(usabilityIssues(translatedGuide).length, 0);
+
+const translatedPlanner: ProductDocument = {
+  ...translatedGuide,
+  format: "planner",
+  guide: undefined,
+  planner: {
+    days: Array.from({ length: 30 }, (_, index) => ({
+      day: index + 1,
+      theme: `日${index + 1}`,
+      action: `平日に植物性の食事を用意する人は、手順${index + 1}を終える。`,
+      artifact: `結果${index + 1}`,
+      evidence: "容器を指差せる。",
+    })),
+    reviews: [1, 2, 3, 4].map((week) => ({ week, prompt: `週${week}を見直す。` })),
+    closing: "一ヶ月を閉じる。",
+  },
+};
+assert.equal(usabilityIssues(translatedPlanner).length, 0);
+
 console.log("PASS local factory smoke");

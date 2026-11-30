@@ -58,6 +58,14 @@ async function main() {
 
     const co = await req(port, "POST", "/api/billing/checkout", { plan: "starter" }, { "x-api-key": key });
     check("checkout without Stripe key -> 503", co.status === 503);
+
+    const queueKey = (await req(port, "POST", "/api/billing/signup", { email: "queue@example.com" })).json?.account?.apiKey;
+    const queueOpen = await req(port, "POST", "/api/queue", { productId: "planner", niches: ["Queue Niche"] });
+    check("queue without key -> 401", queueOpen.status === 401 && queueOpen.json?.reason === "invalid_key");
+    const queued = await req(port, "POST", "/api/queue", { productId: "planner", niches: ["Queue One", "Queue Two"] }, { "x-api-key": queueKey });
+    check("queue consumes one unit per niche", queued.status === 200 && queued.json?.added === 2, "remaining=" + queued.remaining);
+    const queueBlocked = await req(port, "POST", "/api/queue", { productId: "planner", niches: ["Queue Three"] }, { "x-api-key": queueKey });
+    check("queue over quota -> 402", queueBlocked.status === 402 && queueBlocked.json?.reason === "quota_exceeded");
   } finally {
     server.close();
   }

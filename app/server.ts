@@ -45,18 +45,20 @@ registerBillingWebhook(app);
 app.use(express.json({ limit: "15mb" }));
 registerBillingRoutes(app);
 
-// Initialize the GoogleGenAI client on the server
-// API key is fetched from process.env.GEMINI_API_KEY, which is supplied by AI Studio
+// Gemini is optional. Deepseek is the default, so the client is created on first use
+// and a missing GEMINI_API_KEY does not affect server startup.
 const geminiApiKey = process.env.GEMINI_API_KEY;
-
-const ai = new GoogleGenAI({
-  apiKey: geminiApiKey,
-  httpOptions: {
-    headers: {
-      "User-Agent": "aistudio-build",
-    },
-  },
-});
+let geminiClient: GoogleGenAI | null = null;
+function gemini(): GoogleGenAI {
+  if (!geminiApiKey) throw new Error("GEMINI_API_KEY is not defined.");
+  if (!geminiClient) {
+    geminiClient = new GoogleGenAI({
+      apiKey: geminiApiKey,
+      httpOptions: { headers: { "User-Agent": "aistudio-build" } },
+    });
+  }
+  return geminiClient;
+}
 
 // ── LLM provider abstraction ─────────────────────────────────────────────
 // Default is Deepseek. Set LLM_PROVIDER=gemini|openai|nvidia to override.
@@ -328,7 +330,7 @@ async function runAutonomousWorkflow() {
     for (const bModel of brainstormModels) {
       try {
         console.log(`[Autonomous] Attempting niche brainstorm with ${bModel}...`);
-        const response = await ai.models.generateContent({
+        const response = await gemini().models.generateContent({
           model: bModel,
           contents: "Generate a highly specific, modern, trending digital product niche or target audience that has strong monetization potential right now. Return a JSON object with a single field 'niche' containing a short 3-5 word name for this target audience (e.g. 'Vegan Meal Prep Beginners', 'First-time Chicken Owners', 'ADHD College Students', 'No-code App Builders', 'Local Bakery Owners'). Do not return any other text, formatting, or placeholders.",
           config: {
@@ -632,7 +634,7 @@ ${formatInstructions(format)}`;
     for (const modelName of getOrderedModels(GEMINI_MODELS)) {
       try {
         console.log(`[Generator] Requesting content from ${modelName}...`);
-        const response = await ai.models.generateContent({
+        const response = await gemini().models.generateContent({
           model: modelName,
           contents: user,
           config: {
@@ -1179,7 +1181,7 @@ app.get("/api/queue", (req, res) => {
   res.json({ tasks: taskQueue });
 });
 
-app.post("/api/queue", (req, res) => {
+app.post("/api/queue", rateLimit, async (req, res) => {
   try {
     const { productId, niches, angle, language, trend } = req.body;
     const incomingTrend = asTrendInsight(trend);
@@ -1191,12 +1193,15 @@ app.post("/api/queue", (req, res) => {
     if (!niches || !Array.isArray(niches) || niches.length === 0) {
       return res.status(400).json({ error: "At least one target audience/niche is required." });
     }
+    if (niches.length > 20) {
+      return res.status(400).json({ error: "Queue up to 20 niches per request." });
+    }
 
     const productName = labelsMap[productId];
     const newTasks: Task[] = [];
 
     for (const rawNiche of niches) {
-      const cleanNiche = rawNiche.trim();
+      const cleanNiche = String(rawNiche || "").trim();
       if (!cleanNiche) continue;
 
       const task: Task = {
@@ -1211,8 +1216,13 @@ app.post("/api/queue", (req, res) => {
         createdAt: new Date().toISOString()
       };
       newTasks.push(task);
-      taskQueue.push(task);
     }
+
+    if (!newTasks.length) {
+      return res.status(400).json({ error: "At least one target audience/niche is required." });
+    }
+    if (!(await consumeQuotaUnits(req, res, newTasks.length))) return;
+    taskQueue.push(...newTasks);
 
     saveQueue(taskQueue);
 
@@ -1356,7 +1366,7 @@ async function readTrendInsights(topics: GoogleTopic[], query: string): Promise<
     });
   }
   if (!geminiApiKey) return null;
-  const response = await ai.models.generateContent({
+  const response = await gemini().models.generateContent({
     model: GEMINI_MODELS[0],
     contents: user,
     config: { systemInstruction: system, responseMimeType: "application/json" },
@@ -1424,7 +1434,7 @@ app.post("/api/detect-format", rateLimit, requireQuota(), async (req, res) => {
     if (!geminiApiKey) {
       return res.status(400).json({ error: "GEMINI_API_KEY is not defined." });
     }
-    const response = await ai.models.generateContent({
+    const response = await gemini().models.generateContent({
       model: "gemini-3.5-flash",
       contents: detectPrompt,
       config: {
@@ -1478,7 +1488,7 @@ app.post("/api/suggest-tags", rateLimit, async (req, res) => {
     }
     if (!geminiApiKey) return res.status(400).json({ error: "No API key" });
 
-    const response = await ai.models.generateContent({
+    const response = await gemini().models.generateContent({
       model: "gemini-3.1-flash-lite",
       contents: tagsPrompt,
       config: {
@@ -1525,7 +1535,7 @@ app.post("/api/image/generate", rateLimit, requireQuota(), async (req, res) => {
       return res.status(400).json({ error: "GEMINI_API_KEY is not defined." });
     }
     const prompt = `A clean, elegant, premium, modern graphical cover for a digital product targeting ${niche || "creators"}. The product is named: "${productTitle}". Best suited for a digital download product card, minimal style.`;
-    const response = await ai.models.generateContent({
+    const response = await gemini().models.generateContent({
       model: "gemini-2.5-flash-image",
       contents: { parts: [{ text: prompt }] },
       config: { imageConfig: { aspectRatio: "4:3" } },

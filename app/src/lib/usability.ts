@@ -41,11 +41,16 @@ export function usabilityIssues(doc: ProductDocument): string[] {
       if (blob.toLowerCase().includes(phrase)) issues.push(`Banned filler phrase: ${phrase}`);
     }
   }
-  if (!doc.title?.trim() || !sharesToken(doc.title, doc.niche)) {
+  const audience = doc.brief?.audience?.trim() || "";
+  const localizedAudience = Boolean(audience) && audience.toLowerCase() !== doc.niche.trim().toLowerCase();
+  if (!doc.title?.trim() || (english && !sharesToken(doc.title, doc.niche))) {
     issues.push("Title must name the niche.");
   }
-  if (!doc.intro || doc.intro.trim().length < 40 || !sharesToken(doc.intro, doc.niche)) {
+  if (!doc.intro || doc.intro.trim().length < 40 || (english && !sharesToken(doc.intro, doc.niche))) {
     issues.push("Intro must describe this niche in a full sentence.");
+  }
+  if (!english && localizedAudience && !`${doc.title} ${doc.intro}`.includes(audience)) {
+    issues.push("Title or intro must name the audience.");
   }
   if (!doc.brief?.outcome || !doc.brief.boundary) {
     issues.push("Life brief needs an outcome and a boundary.");
@@ -55,8 +60,13 @@ export function usabilityIssues(doc: ProductDocument): string[] {
     const days = doc.planner?.days ?? [];
     if (days.length !== 30) issues.push("Planner needs 30 days.");
     if (duplicates(days.map((day) => day.action))) issues.push("Planner day actions must be unique, not duplicates.");
-    const grounded = days.filter((day) => sharesToken(`${day.theme} ${day.action} ${day.artifact}`, doc.niche)).length;
-    if (grounded < 10) issues.push("At least 10 planner days must mention the niche.");
+    if (english) {
+      const grounded = days.filter((day) => sharesToken(`${day.theme} ${day.action} ${day.artifact}`, doc.niche)).length;
+      if (grounded < 10) issues.push("At least 10 planner days must mention the niche.");
+    } else if (localizedAudience) {
+      const dayText = days.map((day) => `${day.theme} ${day.action} ${day.artifact}`).join("\n");
+      if (!dayText.includes(audience)) issues.push("Planner days must mention the audience.");
+    }
     if ((doc.planner?.reviews.length ?? 0) !== 4) issues.push("Planner needs 4 weekly reviews.");
   }
 
